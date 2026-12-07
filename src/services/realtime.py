@@ -1,8 +1,12 @@
-"""Realtime service layer (Redis): nickname reservation, tokens, hot message window, spam
-detection, and online status.
+"""Realtime service layer (Redis): nickname reservation, sessions, hot window, spam limit,
+and online presence.
 
-This layer only touches Redis; it never writes MySQL or paginates history. Every critical
-"check + write" path is reduced to a single atomic command or a mutex-guarded critical section.
+Boundary: this layer touches Redis only; MySQL writes and history pagination belong to the
+persistent and view layers. A Redis failure surfaces as an exception for the caller to map.
+
+Invariants: every "check + write" step is one atomic command or a mutex-guarded critical
+section; the hot list holds at most HOT_WINDOW_SIZE newest messages; ARCHIVE_PENDING is the
+only hand-off to MySQL, so an accepted message survives a database outage.
 """
 import hashlib
 import json
@@ -20,13 +24,24 @@ logger = logging.getLogger(__name__)
 
 
 class RealtimeService:
+    """Applies the realtime rules over a shared Redis connection pool.
+
+    Methods are safe to call from concurrent threads and from multiple processes: state
+    transitions rely on Redis atomics (SET NX, MULTI, SADD) instead of in-process locks.
+    """
+
     def __init__(self, store, config):
         self.store = store
         self.r = store.client
         self.config = config
 
     def _release_lock(self, lock_key, lock_value):
-        """Delete only the lock we hold: WATCH + MULTI make the compare-and-delete atomic."""
+        """Delete the login lock only if this caller still owns it.
+
+        WATCH observes the key, then MULTI makes the compare-and-delete atomic. A WatchError
+        means another login modified the key between WATCH and EXEC, so the loop re-reads it.
+        If the process dies before release, the short TTL reclaims the lock on its own.
+        """
         with self.r.pipeline() as pipe:
             while True:
                 try:
@@ -45,6 +60,11 @@ class RealtimeService:
 
     @staticmethod
     def normalize_nickname(nickname):
+        """Validate and trim a nickname, raising ValidationError with a user-facing reason.
+
+        Case is preserved on purpose: the Redis set and the utf8mb4_bin column are both
+        case-sensitive, so "Ann" and "ann" are different accounts. Returns the trimmed value.
+        """
         if not isinstance(nickname, str):
             raise ValidationError("昵称必须是字符串")
         nickname = nickname.strip()
@@ -55,14 +75,16 @@ class RealtimeService:
         return nickname
 
     def login(self, nickname):
-        """Reserve the nickname and issue a token.
+        """Reserve a nickname and issue a new session token.
 
-        Rules:
-        - Nickname taken and currently online: reject (only one session per nickname at a time);
-        - Nickname registered but offline: treated as a returning user, re-login allowed;
-        - Nickname not registered: SADD reserves it, then login is allowed.
-        Under concurrency a SET NX login lock turns "check + reserve + go online" into a
-        serial critical section, so only one concurrent login per nickname can succeed.
+        Precondition: nickname passes normalize_nickname.
+        Rules: an online nickname is rejected with NicknameTaken (one session per nickname);
+        a registered but offline nickname is a returning user and may log in again; an
+        unregistered nickname is reserved with SADD first.
+        Concurrency: the SET NX login lock serialises "check + reserve + go online", so only
+        one of many parallel logins wins and the rest raise NicknameTaken.
+        Side effects: atomically writes the token, its per-nickname index, ONLINE and ACTIVE;
+        returns the token. The lock is always released, even on failure.
         """
         nickname = self.normalize_nickname(nickname)
         lock_key = keys.login_lock_key(nickname)
@@ -91,6 +113,8 @@ class RealtimeService:
             session_payload = json.dumps(
                 {"nickname": nickname, "login_at": now}, ensure_ascii=False
             )
+            # MULTI publishes token, index, presence and activity together, so a reader can
+            # never observe a session that is only half created.
             pipe = self.r.pipeline(transaction=True)
             pipe.set(keys.session_key(token), session_payload, ex=self.config["SESSION_TTL"])
             pipe.sadd(keys.sessions_of_key(nickname), token)
@@ -106,7 +130,12 @@ class RealtimeService:
                 logger.warning("释放登录锁失败: %s", nickname, exc_info=True)
 
     def current_user(self, token):
-        """Validate the token and slide its expiry; return the nickname or None."""
+        """Resolve a session token to a nickname and slide the session TTL.
+
+        Returns None for a missing, expired or corrupt session, or when the Redis read fails;
+        callers treat None as "not logged in". Refresh failures are logged but not fatal, so
+        a transient Redis hiccup does not log everyone out.
+        """
         if not token:
             return None
         try:
@@ -123,6 +152,8 @@ class RealtimeService:
             return None
 
         now = int(time.time())
+        # Non-transactional pipeline: one round trip refreshes the token/index TTLs and
+        # presence; an error only risks earlier expiry, which is safe.
         pipe = self.r.pipeline(transaction=False)
         pipe.expire(keys.session_key(token), self.config["SESSION_TTL"])
         pipe.expire(keys.sessions_of_key(nickname), self.config["SESSION_TTL"])
@@ -135,6 +166,11 @@ class RealtimeService:
         return nickname
 
     def logout(self, nickname, token):
+        """Revoke the given token and clear the nickname's presence.
+
+        When token is falsy only presence is cleared (the cookie was already gone); the
+        operation is best-effort and idempotent.
+        """
         if not nickname:
             return
         pipe = self.r.pipeline(transaction=False)
@@ -146,6 +182,7 @@ class RealtimeService:
         pipe.execute()
 
     def heartbeat(self, nickname):
+        """Refresh presence without touching the session TTL; the next poll keeps the user alive."""
         now = int(time.time())
         pipe = self.r.pipeline(transaction=False)
         pipe.sadd(keys.ONLINE, nickname)
@@ -155,7 +192,12 @@ class RealtimeService:
     # ---------- Online status ----------
 
     def online_users(self):
-        """Return the list of online nicknames (timed-out members are removed automatically)."""
+        """Return the sorted list of nicknames considered online.
+
+        Presence is advisory: members whose last ACTIVE timestamp is older than
+        OFFLINE_TIMEOUT are pruned here before returning. Session tokens are not deleted,
+        so a pruned user is still authenticated until the token TTL expires.
+        """
         now = time.time()
         members = self.r.smembers(keys.ONLINE)
         if not members:
@@ -184,7 +226,11 @@ class RealtimeService:
         pipe.execute()
 
     def sweep_online(self):
-        """Background periodic cleanup: 10 minutes of inactivity counts as offline (tokens still valid are not deleted)."""
+        """Timer-driven variant of online_users that only prunes stale presence.
+
+        Returns the removed nicknames. Deleting ONLINE/ACTIVE entries never invalidates
+        session tokens, so a quiet tab can reconnect without logging in again.
+        """
         removed = []
         now = time.time()
         for nickname in self.r.smembers(keys.ONLINE):
@@ -202,11 +248,17 @@ class RealtimeService:
     # ---------- Messages ----------
 
     def send_message(self, nickname, content):
-        """Send a message: apply the atomic rate limit first, then atomically write to the hot
-        window and the archive queue.
+        """Validate, rate-limit and durably enqueue one chat message.
 
-        Returns the message body; identical content from the same nickname within 120
-        seconds raises SpamLimited.
+        Validation: content must be a non-empty string within MAX_CONTENT_LEN, else
+        ValidationError.
+        Rate limit: a SET NX EX key derived from (nickname, sha1(content)) admits one
+        identical send per SPAM_WINDOW seconds; a repeat raises SpamLimited carrying the
+        remaining TTL.
+        Atomicity: the MULTI pipeline prepends to the hot list, trims it, and pushes the
+        same payload to ARCHIVE_PENDING in one step. If the pipeline fails, the rate-limit
+        key is deleted so the user is not locked out. A returned message is already queued
+        for MySQL, so the send is durable before the HTTP response is written.
         """
         if not isinstance(content, str):
             raise ValidationError("消息内容必须是字符串")
@@ -218,7 +270,8 @@ class RealtimeService:
 
         digest = hashlib.sha1(content.encode("utf-8")).hexdigest()
         spam_key = keys.spam_key(nickname, digest)
-        # A single SET NX EX command performs "check + write + expire"
+        # SET NX EX answers "was this content accepted?" and arms the expiry in one atomic
+        # step, so two concurrent identical sends cannot both pass the check.
         accepted = self.r.set(
             spam_key, "1", nx=True, ex=self.config["SPAM_WINDOW"]
         )
@@ -250,6 +303,11 @@ class RealtimeService:
         return message
 
     def hot_messages(self, limit=None):
+        """Return up to limit hottest messages, newest first.
+
+        limit is clamped to [1, HOT_WINDOW_SIZE]. Individual unparsable entries are skipped
+        and logged so one corrupt value cannot break the whole page.
+        """
         limit = limit or self.config["HOT_PAGE_SIZE"]
         limit = max(1, min(int(limit), self.config["HOT_WINDOW_SIZE"]))
         raw_items = self.r.lrange(keys.HOT, 0, limit - 1)
@@ -265,9 +323,12 @@ class RealtimeService:
         return self.r.llen(keys.HOT)
 
     def backfill_hot(self, messages):
-        """Refill the hot window after sourcing from MySQL, writing at most the latest 200.
+        """Load an empty hot window from MySQL, writing at most HOT_WINDOW_SIZE messages.
 
-        messages must be in newest-to-oldest order; returns the number actually written.
+        Precondition: messages are ordered newest-to-oldest (PersistentService.latest_messages).
+        The NX backfill mutex plus a second length check keep concurrent requests from
+        double-loading; returns the number written, or 0 if the window is already populated
+        or another backfill holds the lock.
         """
         if not messages:
             return 0
@@ -294,4 +355,5 @@ class RealtimeService:
                 pass
 
     def clear_hot_window(self):
+        """Drop the hot list; used by rebuild tooling and tests."""
         self.r.delete(keys.HOT)

@@ -1,4 +1,9 @@
-"""Cross-store reconciliation script: report differences only, never auto-repair.
+"""Read-only comparison of the Redis and MySQL views of the same data.
+
+No repair is attempted: the script prints missing/extra nicknames, hot messages absent from
+MySQL, how many of those are still in the archive queues (expected lag), and queue backlog.
+Accounts currently queued for backfill are reported separately, so degraded-mode logins are
+not counted as errors. Exit code 0 means no unexplained differences.
 
 Checks:
 1. Differences between the Redis nickname set and the MySQL accounts table;
@@ -18,6 +23,7 @@ from src.services import keys
 
 
 def _queue_ids(r, key):
+    """Collect message ids referenced by a Redis list, skipping malformed entries."""
     ids = set()
     for raw in r.lrange(key, 0, -1):
         try:
@@ -28,6 +34,7 @@ def _queue_ids(r, key):
 
 
 def _queue_nicknames(r, key):
+    """Collect nicknames referenced by a Redis list, skipping malformed entries."""
     nicks = set()
     for raw in r.lrange(key, 0, -1):
         try:
@@ -38,6 +45,7 @@ def _queue_nicknames(r, key):
 
 
 def main():
+    """Print the cross-store diff and return a non-zero exit code on real errors."""
     _app, realtime, persistent, store = bootstrap()
     r = store.client
 

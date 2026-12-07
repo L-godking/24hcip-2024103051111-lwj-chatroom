@@ -1,5 +1,9 @@
-"""Response time and persistence-latency checks: send API P95, comparison after history
-growth, and archive latency.
+"""Response-time and persistence-latency checks.
+
+Measures P95 of POST /api/messages on a near-empty database, repeats after inserting 1000
+historical messages, and reads the average sent_at -> archived_at lag from MySQL. N2 passes
+when both P95s are <= 100 ms and do not grow more than 50%; N3 passes when average lag is
+<= 3000 ms. Results are printed and appended to docs/test-report.md.
 
 Usage: python scripts/latency_test.py
 """
@@ -17,6 +21,7 @@ from src.services.archive import ArchiveWorker  # noqa: E402
 
 
 def percentile(values, ratio):
+    """Linear-index percentile of values at ratio (0..1); 0.0 for empty input."""
     if not values:
         return 0.0
     ordered = sorted(values)
@@ -25,6 +30,7 @@ def percentile(values, ratio):
 
 
 def measure_send(client, phase, count):
+    """POST count unique messages and return their elapsed times in milliseconds."""
     times = []
     for index in range(count):
         content = "lat-%s-%d-%s" % (phase, index, uuid.uuid4().hex[:8])
@@ -40,6 +46,7 @@ def measure_send(client, phase, count):
 
 
 def main():
+    """Run the measurement phases, assert N2/N3, print and persist the report."""
     app, realtime, persistent, store = bootstrap()
     nickname = "t_lat_" + uuid.uuid4().hex[:8]
 

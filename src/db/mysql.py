@@ -1,7 +1,11 @@
-"""MySQL 8.0 access layer: lightweight connection pool plus common query wrappers.
+"""MySQL 8.0 access layer: a small connection pool plus query wrappers.
 
-Only the persistent service layer accesses MySQL through this module; the view and
-realtime layers never use it directly.
+Boundary: only the persistent service layer uses this module; the view and realtime layers
+never import pymysql. DictCursor rows are returned as-is, so callers address columns by name.
+
+Failure semantics: connections are reused across requests; a connection that raises
+OperationalError/InterfaceError is discarded instead of being returned to the pool. Wrappers
+commit on success and roll back on error, so a borrowed connection is never left mid-transaction.
 """
 import logging
 import queue
@@ -15,7 +19,12 @@ logger = logging.getLogger(__name__)
 
 
 class MySQLPool:
-    """Simple thread-safe connection pool built on queue; broken connections are recreated automatically."""
+    """Thread-safe pool of pymysql connections capped at pool_size.
+
+    A connection is created lazily when the pool is empty and the cap is not reached; callers
+    otherwise block up to the acquire timeout. Broken connections are closed and the live
+    count is decremented, so the pool can heal after a database restart.
+    """
 
     def __init__(self, host, port, user, password, database,
                  pool_size=5, auto_create_db=True):
@@ -44,6 +53,11 @@ class MySQLPool:
     # ---------- Connection management ----------
 
     def _ensure_database(self):
+        """Create the target database with utf8mb4 collation when it is missing.
+
+        Best-effort: a connection failure only logs a warning, because the pool may still be
+        usable with an existing database.
+        """
         kwargs = dict(self._conn_kwargs)
         kwargs.pop("database")
         try:
@@ -69,6 +83,10 @@ class MySQLPool:
         return pymysql.connect(**self._conn_kwargs)
 
     def _acquire(self, timeout=5):
+        """Borrow a connection: reuse an idle one, else create up to the cap, else block.
+
+        Raises queue.Empty when no connection becomes available within timeout.
+        """
         try:
             conn = self._pool.get_nowait()
         except queue.Empty:
@@ -84,6 +102,7 @@ class MySQLPool:
         return conn
 
     def _release(self, conn, broken=False):
+        """Return a healthy connection to the pool, or close and discard a broken one."""
         if broken:
             try:
                 conn.close()
@@ -101,7 +120,12 @@ class MySQLPool:
 
     @contextmanager
     def connection(self):
-        """Lend a connection; on exception treat it as broken and do not return it to the pool."""
+        """Yield a pooled connection and release it afterwards.
+
+        Operational/Interface errors mean the connection is no longer trustworthy, so it is
+        flagged broken and closed instead of being reused; other exceptions are rolled back
+        by the wrappers and the connection returns to the pool.
+        """
         conn = self._acquire()
         broken = False
         try:
@@ -163,12 +187,14 @@ class MySQLPool:
                 raise
 
     def ping(self):
+        """Check liveness, reconnecting once; returns True or raises."""
         with self.connection() as conn:
             conn.ping(reconnect=True)
             conn.commit()
         return True
 
     def close_all(self):
+        """Close every idle connection and reset the live count; in-use connections are untouched."""
         while True:
             try:
                 conn = self._pool.get_nowait()

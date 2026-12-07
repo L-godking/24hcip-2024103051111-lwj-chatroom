@@ -1,4 +1,10 @@
-"""Shared script utilities: bootstrap the app, clean test data, append test reports."""
+"""Shared helpers for the verification scripts.
+
+bootstrap() builds the app without background workers so scripts can push queues and drain
+them deterministically; drain_pending() plays the role of ArchiveWorker; cleanup_nickname()
+removes everything a test created; append_report() writes markdown into docs/test-report.md.
+Scripts import this module after inserting the repository root on sys.path.
+"""
 import json
 import os
 import sys
@@ -14,7 +20,11 @@ from src.services import keys  # noqa: E402
 
 
 def bootstrap():
-    """Skip background threads so scripts can own the queues for deterministic verification."""
+    """Return (app, realtime, persistent, store) with all background workers disabled.
+
+    Requires Redis and MySQL to be reachable for the returned services to be usable;
+    construction itself only probes MySQL to auto-create the database.
+    """
     app = create_app(start_workers=False)
     services = app.extensions["services"]
     return (
@@ -26,7 +36,12 @@ def bootstrap():
 
 
 def drain_pending(store, persistent, batch_size=200):
-    """Write messages from the archive queue directly to MySQL (replaces the Worker in script mode)."""
+    """Move queued messages to MySQL synchronously, mimicking ArchiveWorker.
+
+    Pops up to batch_size entries per round, skips malformed JSON and returns the number
+    written. It bypasses ARCHIVE_PROCESSING, so only use it when no worker is running
+    (bootstrap disables them).
+    """
     r = store.client
     moved = 0
     while True:
@@ -47,7 +62,11 @@ def drain_pending(store, persistent, batch_size=200):
 
 
 def cleanup_nickname(store, persistent, nickname):
-    """Clean up nicknames, sessions, online state and database records created by tests."""
+    """Delete every trace of a test nickname in Redis and MySQL.
+
+    Removes sessions, the nickname index, presence and the accounts/audit/messages rows;
+    idempotent, so it is safe to call in a finally block.
+    """
     r = store.client
     for token in r.smembers(keys.sessions_of_key(nickname)):
         r.delete(keys.session_key(token))
@@ -65,7 +84,11 @@ def now_text():
 
 
 def append_report(title, lines):
-    """Append test results to docs/test-report.md for direct use in the training report."""
+    """Append a markdown section with execution time to docs/test-report.md.
+
+    Creates docs/ if needed and prints the destination path; each line is written as-is so
+    callers pass preformatted table rows.
+    """
     docs = ROOT / "docs"
     docs.mkdir(parents=True, exist_ok=True)
     path = docs / "test-report.md"

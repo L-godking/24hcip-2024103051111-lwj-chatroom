@@ -1,4 +1,9 @@
-"""Seed script: write the given number of messages into the chat room and persist them to MySQL.
+"""Generate a requested number of messages so history/latency tests have volume.
+
+Precondition: Redis and MySQL are reachable. The script ensures the seed account exists,
+sends through RealtimeService (so rate limits and the hot window behave normally), then
+drains the archive queue synchronously because no worker is running. Presence is cleared
+afterwards, but the seeded rows stay in MySQL for later reads.
 
 Usage:
     python scripts/seed.py --count 300
@@ -16,6 +21,7 @@ from src.services import keys
 
 
 def main():
+    """Send --count messages for --nick, persist them, and print queue/database totals."""
     parser = argparse.ArgumentParser(description="生成聊天室测试消息")
     parser.add_argument("--count", type=int, default=300, help="生成消息条数")
     parser.add_argument("--nick", default="seed_bot", help="造数使用的昵称")

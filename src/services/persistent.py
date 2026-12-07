@@ -1,8 +1,10 @@
-"""Persistent service layer (MySQL): account persistence, message archiving, login audit,
-and history pagination.
+"""Persistent service layer (MySQL): accounts, audit, message archiving and history paging.
 
-This layer does not take part in millisecond-level rate limiting; every write carries a
-unique constraint or idempotency key, so repeated execution yields the same result.
+Boundary: only this layer issues SQL; callers pass plain values and receive plain dicts.
+Consistency: it decides nothing about millisecond-level rate limiting. Every write is
+guarded by a unique constraint or runs as an idempotent upsert, so retries and duplicate
+queue deliveries converge to one row. A connection-level failure is wrapped in
+StorageUnavailable so the caller can degrade gracefully.
 """
 import logging
 from datetime import datetime
@@ -19,7 +21,11 @@ def _ms(dt):
 
 
 def _row_to_message(row):
-    """Convert a MySQL row into the same field structure as the Redis message body."""
+    """Map a messages row to the Redis message shape.
+
+        id carries the idempotency key (stable across Redis and MySQL); db_id is the
+        auto-increment cursor used only for history paging; sent_at becomes epoch millis.
+        """
     return {
         "id": row["idempotency_key"],
         "db_id": row["id"],
@@ -30,6 +36,13 @@ def _row_to_message(row):
 
 
 class PersistentService:
+    """Stateless SQL facade over the shared MySQLPool.
+
+    No cache is kept here: each method reads or writes the authoritative store, so callers
+    always observe committed state. Unless documented otherwise, methods propagate pymysql
+    errors to the caller.
+    """
+
     def __init__(self, pool, config):
         self.pool = pool
         self.config = config
@@ -37,7 +50,12 @@ class PersistentService:
     # ---------- Accounts and audit ----------
 
     def record_login(self, nickname, source_ip):
-        """Persist the account and write the login audit; the nickname unique constraint is the final arbiter."""
+        """Upsert the account and append a login audit row in one transaction.
+
+        The accounts primary key is the final arbiter of uniqueness: concurrent logins
+        converge on one row via ON DUPLICATE KEY UPDATE. A failure rolls back both
+        statements and raises StorageUnavailable so the caller can queue a backfill.
+        """
         sql_account = (
             "INSERT INTO accounts (nickname, created_at, last_login_at, status) "
             "VALUES (%s, NOW(3), NOW(3), 'active') "
@@ -51,6 +69,8 @@ class PersistentService:
             with self.pool.connection() as conn:
                 try:
                     with conn.cursor() as cur:
+                        # Account and audit must commit together; one transaction keeps the
+                        # login trail consistent with the account row.
                         cur.execute(sql_account, (nickname,))
                         cur.execute(sql_audit, (nickname, source_ip or "unknown"))
                     conn.commit()
@@ -62,6 +82,7 @@ class PersistentService:
             raise StorageUnavailable("MySQL 暂不可用") from exc
 
     def record_logout(self, nickname, source_ip):
+        """Append a logout audit row; failures are logged and swallowed by design."""
         sql = (
             "INSERT INTO audit_logs (nickname, action, source_ip, created_at) "
             "VALUES (%s, 'logout', %s, NOW(3))"
@@ -72,7 +93,10 @@ class PersistentService:
             logger.warning("登出审计失败（忽略）: %s", exc)
 
     def ensure_account(self, nickname):
-        """Create the account if missing (users who logged in while degraded are filled in after MySQL recovers)."""
+        """Ensure the nickname exists, refreshing last_login_at when it does.
+
+        Idempotent by construction; used to replay accounts queued during degradation.
+        """
         sql = (
             "INSERT INTO accounts (nickname, created_at, last_login_at, status) "
             "VALUES (%s, NOW(3), NOW(3), 'active') "
@@ -98,7 +122,11 @@ class PersistentService:
     # ---------- Message archiving ----------
 
     def save_messages_batch(self, messages):
-        """Batch idempotent archiving: idempotency_key is unique, duplicate deliveries are dropped by INSERT IGNORE."""
+        """Insert a batch idempotently, ignoring rows whose idempotency_key already exists.
+
+        INSERT IGNORE makes replayed queue entries harmless. Returns the number of rows the
+        driver reports as inserted (duplicates count as 0).
+        """
         if not messages:
             return 0
         sql = (
@@ -120,7 +148,11 @@ class PersistentService:
     # ---------- History queries ----------
 
     def latest_messages(self, limit=200):
-        """Latest N messages, newest first, used to refill the hot window."""
+        """Return the newest messages for hot-window backfill, newest first.
+
+        The caller (backfill_hot) relies on this order to RPUSH into the list with the newest
+        element ending up at the head.
+        """
         rows = self.pool.fetchall(
             "SELECT id, idempotency_key, nickname, content, sent_at "
             "FROM messages ORDER BY id DESC LIMIT %s",
@@ -129,10 +161,11 @@ class PersistentService:
         return [_row_to_message(row) for row in rows]
 
     def history_page(self, before_db_id=None, limit=None):
-        """Page backwards by primary-key cursor; returns (message list, has_earlier).
+        """Return one page of older messages plus a flag for whether more exist.
 
-        No OFFSET is used to avoid slow deep pagination; limit+1 rows are fetched to tell
-        whether an earlier page exists.
+        Cursor paging: rows are selected with id < before_id ordered by id DESC, so no OFFSET
+        is needed and deep pages stay O(log n). limit+1 rows are fetched; the extra row is
+        dropped and its presence sets has_earlier.
         """
         limit = int(limit or self.config["HISTORY_PAGE_SIZE"])
         if before_db_id:
@@ -147,11 +180,16 @@ class PersistentService:
                 "FROM messages ORDER BY id DESC LIMIT %s",
                 (limit + 1,),
             )
+        # The extra row only signals another page; it is never returned to the caller.
         has_more = len(rows) > limit
         return [_row_to_message(row) for row in rows[:limit]], has_more
 
     def db_id_of(self, idempotency_key):
-        """Resolve the idempotency key from a Redis message body into the MySQL auto-increment primary key, used as the pagination cursor."""
+        """Translate a Redis message id (idempotency key) into the MySQL row id.
+
+        Returns None while the message is still queued or unknown; the view layer turns that
+        into a 409 so the client retries after archiving catches up.
+        """
         row = self.pool.fetchone(
             "SELECT id FROM messages WHERE idempotency_key = %s",
             (idempotency_key,),
@@ -163,7 +201,11 @@ class PersistentService:
         return int(row["c"]) if row else 0
 
     def existing_idempotency_keys(self, keys):
-        """For reconciliation: return the given idempotency keys that already exist in MySQL."""
+        """Return the subset of keys already present in messages.
+
+        Used by the reconcile/rebuild scripts; the IN list is built from %s placeholders so
+        values stay parameterised.
+        """
         keys = list(keys)
         if not keys:
             return set()

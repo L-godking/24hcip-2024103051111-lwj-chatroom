@@ -1,4 +1,6 @@
-/* Chat frontend: poll hot messages, load history, send, online status and heartbeat. */
+/* Chat frontend: polls hot messages every 2 s, pages history backwards on demand, sends
+   messages and keeps presence alive with a heartbeat. All state is merged client-side by
+   message id, so polling never duplicates or reorders bubbles. */
 (function () {
   "use strict";
 
@@ -23,6 +25,8 @@
   var connStateEl = document.getElementById("conn-state");
   var degradedEl = document.getElementById("degraded-banner");
 
+  // Client-side cache keyed by message id (the idempotency key). Polling and history pages
+  // overlap, so this map is the single source of truth for dedupe and ordering.
   var messagesById = new Map();
   var oldestDbId = null;
   var hasMoreHistory = true;
@@ -35,6 +39,8 @@
     return String(id).replace(/"/g, "");
   }
 
+  // Fetch wrapper: attaches JSON headers, redirects on 401, and throws an Error carrying
+  // the HTTP status and parsed body so callers can branch on 409/429.
   async function api(url, options) {
     var opts = options || {};
     opts.headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
@@ -91,6 +97,8 @@
 
   // ---------------- Rendering ----------------
 
+  // Merge by id: keep the newest copy, but never drop a db_id learned from the MySQL
+  // history page, because that id is the cursor for the next older page.
   function mergeMessages(messages) {
     messages.forEach(function (msg) {
       var existing = messagesById.get(msg.id);
@@ -103,6 +111,8 @@
     });
   }
 
+  // The smallest known MySQL id is the cursor for "load earlier"; null until at least one
+  // message has been archived and fetched from MySQL.
   function updateOldestDbId() {
     var min = null;
     messagesById.forEach(function (msg) {
@@ -111,6 +121,8 @@
     oldestDbId = min;
   }
 
+  // Stable order: sent_at first, then db_id, so messages sent in the same millisecond do
+  // not jump around between polls.
   function sortedMessages() {
     return Array.from(messagesById.values()).sort(function (a, b) {
       if (a.sent_at !== b.sent_at) return a.sent_at - b.sent_at;
@@ -118,6 +130,8 @@
     });
   }
 
+  // Anchor message currently at the top of the viewport, used to keep the scroll position
+  // stable when history is prepended or a poll re-renders the list.
   function firstVisibleMessageId() {
     var nodes = listEl.querySelectorAll(".msg[data-id]");
     var top = messagesEl.getBoundingClientRect().top;
@@ -182,6 +196,8 @@
 
   // ---------------- Data loading ----------------
 
+  // Poll the hot endpoint. Scroll to the bottom only on first load, a forced refresh (own
+  // send) or when the user is already near it; otherwise keep the visible message in place.
   async function loadHot(forceScroll) {
     var shouldScroll = forceScroll || firstLoad || isNearBottom();
     var keepId = firstLoad ? null : firstVisibleMessageId();
@@ -205,6 +221,8 @@
     }
   }
 
+  // Load one older page using before_id when known, else before_key (a message still being
+  // archived answers 409). The scroll anchor and old height are restored after re-render.
   async function loadHistory() {
     if (historyLoading || !hasMoreHistory) return;
     historyLoading = true;
@@ -254,6 +272,8 @@
     }
   }
 
+  // Keep the anchor at the top of the scroll area; fall back to preserving the scroll
+  // height when the anchor message is no longer present.
   function messageScrollPreserve(anchor, oldHeight) {
     if (anchor) {
       var node = listEl.querySelector('.msg[data-id="' + anchor + '"]');
@@ -275,6 +295,8 @@
     errorEl.textContent = "";
   }
 
+  // Send once, then force a hot refresh so the new bubble appears even if polling lags.
+  // A 429 surfaces the server's remaining seconds instead of a generic error.
   async function sendMessage() {
     var content = inputEl.value.trim();
     if (!content) return;
@@ -328,6 +350,8 @@
   updateCounter();
   loadHot(true);
   heartbeat();
+  // Polling is intentionally simple (2 s); the heartbeat is slower (60 s) because the
+  // presence timeout is much longer, so one missed beat does not drop the user.
   setInterval(function () { loadHot(false); }, 2000);
   setInterval(heartbeat, 60000);
 })();

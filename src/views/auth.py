@@ -1,4 +1,10 @@
-"""Login / logout routes: the view layer only handles forms, cookies and messages; storage access is delegated to the service layer."""
+"""Login and logout routes.
+
+The view layer owns forms, cookies and user-facing messages only; nickname reservation,
+token issuance and audit live in the service layer. Login is the one place where a MySQL
+failure is tolerated: if account persistence fails, the session still proceeds and the
+account is queued for replay, so a database outage does not lock users out.
+"""
 import json
 import logging
 import time
@@ -19,6 +25,7 @@ auth_bp = Blueprint("auth", __name__)
 
 @auth_bp.route("/")
 def index():
+    """Send authenticated users to the chat page, everyone else to login."""
     token = request.cookies.get(current_app.config["SESSION_COOKIE_NAME"])
     if services()["realtime"].current_user(token):
         return redirect(url_for("chat.index"))
@@ -27,6 +34,7 @@ def index():
 
 @auth_bp.route("/login", methods=["GET"])
 def login():
+    """Render the login page, redirecting an existing session to chat."""
     token = request.cookies.get(current_app.config["SESSION_COOKIE_NAME"])
     if services()["realtime"].current_user(token):
         return redirect(url_for("chat.index"))
@@ -40,6 +48,12 @@ def login():
 
 @auth_bp.route("/login", methods=["POST"])
 def login_post():
+    """Handle the login form: reserve the nickname, set the cookie, best-effort audit.
+
+    Validation and nickname conflicts re-render with 400; a Redis failure returns 503. A
+    MySQL failure does not block login: it marks the store degraded and queues the account
+    so the worker can recreate it after recovery.
+    """
     nickname = request.form.get("nickname", "")
     realtime = services()["realtime"]
     persistent = services()["persistent"]
@@ -98,6 +112,7 @@ def login_post():
 
 @auth_bp.route("/logout")
 def logout():
+    """Clear the session and cookie; audit failure is non-fatal."""
     token = request.cookies.get(current_app.config["SESSION_COOKIE_NAME"])
     realtime = services()["realtime"]
     nickname = realtime.current_user(token)

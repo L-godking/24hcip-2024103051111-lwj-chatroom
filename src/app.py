@@ -1,4 +1,12 @@
-"""Flask application factory: wire up storage, services, routes and background threads."""
+"""Flask application factory: assemble storage, services, routes and background threads.
+
+Order matters: the Redis/MySQL clients are built first, injected into stateless services,
+then registered as app.extensions so views can resolve them. Blueprints are imported late
+to avoid circular imports with the service layer.
+
+Workers start only when start_workers is true: tests and scripts pass False so they can
+drive the queues deterministically. Every worker is a daemon and shares the process lifetime.
+"""
 import logging
 
 from flask import Flask, jsonify
@@ -15,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 def _setup_logging():
+    """Install a basic INFO logger once; repeated calls are no-ops."""
     if logging.getLogger().handlers:
         return
     logging.basicConfig(
@@ -24,6 +33,12 @@ def _setup_logging():
 
 
 def create_app(config_class=Config, start_workers=True):
+    """Build a configured Flask app around the given config class.
+
+    start_workers=False skips the archive, health and presence threads, leaving the caller
+    in full control of Redis/MySQL timing. The app exposes store, mysql_pool, services and
+    workers through app.extensions.
+    """
     _setup_logging()
 
     app = Flask(
@@ -34,6 +49,8 @@ def create_app(config_class=Config, start_workers=True):
     app.config.from_object(config_class)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
+    # Both clients are created without opening sockets; the pool may auto-create the
+    # database when MySQL is reachable, otherwise it logs a warning and continues.
     store = RedisStore(
         host=app.config["REDIS_HOST"],
         port=app.config["REDIS_PORT"],
@@ -68,8 +85,10 @@ def create_app(config_class=Config, start_workers=True):
 
     @app.errorhandler(413)
     def payload_too_large(_error):
+        """Return a JSON 413 instead of Flask's HTML default."""
         return jsonify({"error": "请求体过大"}), 413
 
+    # Daemon workers share the process lifetime; scripts/tests disable them to own the queues.
     workers = []
     if start_workers:
         archive = ArchiveWorker(store, persistent, app.config)

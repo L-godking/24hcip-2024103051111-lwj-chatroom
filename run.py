@@ -1,4 +1,8 @@
-"""Project 1 startup entry point: python run.py"""
+"""Project 1 startup entry point: python run.py.
+
+Builds the app with its background workers and serves it with the threaded development
+server. The reloader is disabled because each reload would start a second set of workers.
+"""
 import os
 
 from src.app import create_app

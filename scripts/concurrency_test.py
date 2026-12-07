@@ -1,5 +1,10 @@
-"""Concurrency correctness checks: nickname uniqueness, duplicate-content rate limiting,
-concurrent sending, and returning-user regression.
+"""Concurrency checks for the four race-sensitive paths.
+
+Covers: 10-thread login of one nickname (at most one winner), duplicate content within the
+spam window, 10x10 concurrent sends with a bounded hot window, and logout-then-login for a
+returning user. Each case builds its own throwaway nickname, asserts, cleans up, and the
+results are printed as JSON plus appended to docs/test-report.md. Exit code 0 means all
+cases passed.
 
 Usage: python scripts/concurrency_test.py
 """
@@ -17,6 +22,7 @@ from src.services.errors import NicknameTaken, SpamLimited  # noqa: E402
 
 
 def test_concurrent_login(realtime, persistent):
+    """Fire 10 parallel logins and assert exactly one token and one account row."""
     nickname = "t_login_" + uuid.uuid4().hex[:8]
     barrier = threading.Barrier(10)
     results = []
@@ -64,6 +70,7 @@ def test_concurrent_login(realtime, persistent):
 
 
 def test_spam_limit(realtime, persistent):
+    """Assert the second identical send inside the spam window raises SpamLimited."""
     nickname = "t_spam_" + uuid.uuid4().hex[:8]
     content = "重复内容测试 " + uuid.uuid4().hex
     first_ok = True
@@ -90,6 +97,7 @@ def test_spam_limit(realtime, persistent):
 
 
 def test_concurrent_send(realtime, persistent, store):
+    """Assert 100 concurrent sends raise no errors and the hot list stays <= 200."""
     nickname = "t_send_" + uuid.uuid4().hex[:8]
     errors = []
     lock = threading.Lock()
@@ -121,6 +129,7 @@ def test_concurrent_send(realtime, persistent, store):
 
 
 def test_returning_user(realtime, persistent, store):
+    """Assert a user can log in again after logging out."""
     nickname = "t_back_" + uuid.uuid4().hex[:8]
     passed = False
     detail = ""
@@ -138,6 +147,7 @@ def test_returning_user(realtime, persistent, store):
 
 
 def main():
+    """Run all cases, print JSON, append the report and return a process exit code."""
     _app, realtime, persistent, store = bootstrap()
     results = [
         test_concurrent_login(realtime, persistent),

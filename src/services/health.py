@@ -1,7 +1,9 @@
-"""MySQL health probing and degraded flag.
+"""MySQL health probing and the Redis-backed degraded flag.
 
-The degraded flag lives in Redis; pages and APIs read it to show a hint. The health thread
-probes every 3 seconds and clears the flag automatically once MySQL recovers.
+The flag is advisory state in Redis, not an in-process boolean, so every worker and view in
+the deployment sees the same value. mark_degraded is called by any component that observes a
+MySQL failure; HealthMonitor probes every few seconds and clears the flag as soon as a ping
+succeeds. Views only read the flag to show a banner; correctness never depends on it.
 """
 import logging
 import threading
@@ -12,6 +14,11 @@ logger = logging.getLogger(__name__)
 
 
 def mark_degraded(store, ttl=10):
+    """Flag MySQL as degraded for ttl seconds.
+
+    Best-effort: if Redis is also down the call is ignored, because there is nothing useful
+    to publish and callers must not fail on bookkeeping.
+    """
     try:
         store.client.set(keys.MYSQL_DOWN, "1", ex=ttl)
     except Exception:
@@ -19,6 +26,7 @@ def mark_degraded(store, ttl=10):
 
 
 def clear_degraded(store):
+    """Remove the degraded flag; safe to call when it is absent."""
     try:
         store.client.delete(keys.MYSQL_DOWN)
     except Exception:
@@ -26,6 +34,11 @@ def clear_degraded(store):
 
 
 def is_degraded(store):
+    """Return True while the degraded flag exists; Redis errors degrade to False.
+
+    Treating an unreadable flag as healthy keeps the UI quiet rather than showing a possibly
+    stale warning.
+    """
     try:
         return bool(store.client.exists(keys.MYSQL_DOWN))
     except Exception:
@@ -33,6 +46,12 @@ def is_degraded(store):
 
 
 class HealthMonitor(threading.Thread):
+    """Daemon that pings MySQL and maintains the degraded flag.
+
+    Each tick either clears the flag or re-arms it with a TTL that outlives one missed probe;
+    exceptions never kill the thread.
+    """
+
     def __init__(self, store, persistent, interval=3):
         super().__init__(name="mysql-health", daemon=True)
         self.store = store
@@ -41,9 +60,11 @@ class HealthMonitor(threading.Thread):
         self._stop_event = threading.Event()
 
     def stop(self):
+        """Signal the probe loop to exit."""
         self._stop_event.set()
 
     def run(self):
+        """Probe MySQL forever; log and re-flag on failure, clear on success."""
         logger.info("MySQL 健康探测启动")
         while not self._stop_event.is_set():
             try:
@@ -56,7 +77,11 @@ class HealthMonitor(threading.Thread):
 
 
 class OnlineSweeper(threading.Thread):
-    """Periodically clean up online users with no activity for 10 minutes."""
+    """Daemon that prunes presence entries idle longer than OFFLINE_TIMEOUT.
+
+    It only edits the ONLINE set and ACTIVE hash, never session tokens, so users who return
+    before their token TTL can continue without logging in again.
+    """
 
     def __init__(self, realtime, interval=30):
         super().__init__(name="online-sweeper", daemon=True)
@@ -65,9 +90,11 @@ class OnlineSweeper(threading.Thread):
         self._stop_event = threading.Event()
 
     def stop(self):
+        """Signal the sweep loop to exit."""
         self._stop_event.set()
 
     def run(self):
+        """Call sweep_online on an interval; errors are logged, never fatal."""
         while not self._stop_event.is_set():
             try:
                 self.realtime.sweep_online()

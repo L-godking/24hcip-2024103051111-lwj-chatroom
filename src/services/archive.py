@@ -1,12 +1,11 @@
 """Write-behind asynchronous archive Worker.
 
-Requests only write to Redis; the Worker pulls messages from the archive queue in batches
-and writes them idempotently to MySQL:
-- Reliable queue: BRPOPLPUSH atomically moves messages from pending to processing;
-- After a successful commit the message is removed from processing;
-- If the process is killed or MySQL is unavailable, messages stay in processing and are
-  replayed on restart;
-- idempotency_key is unique, so duplicate deliveries are dropped by INSERT IGNORE.
+Requests only touch Redis; this daemon drains ARCHIVE_PENDING in batches and writes MySQL
+idempotently, so a slow or unavailable database never blocks a send.
+- BRPOPLPUSH moves a message from pending to processing before MySQL sees it;
+- A batch is acknowledged only after the INSERT commits, so a crash leaves it recoverable;
+- Delivery is at-least-once and the unique idempotency_key collapses duplicates, yielding
+  exactly-once rows; failures mark the store degraded and retry every 2 s instead of dying.
 """
 import json
 import logging
@@ -20,6 +19,14 @@ logger = logging.getLogger(__name__)
 
 
 class ArchiveWorker(threading.Thread):
+    """Daemon translating the Redis queue into idempotent MySQL batches.
+
+    Startup first moves any leftover in-flight entries back to pending, then the steady
+    loop repeatedly drains degraded accounts, collects a batch, writes it and clears the
+    degraded flag. An iteration error is logged and retried after 2 s; the thread only
+    exits when stop() is called.
+    """
+
     def __init__(self, store, persistent, config):
         super().__init__(name="archive-worker", daemon=True)
         self.r = store.client
@@ -29,9 +36,11 @@ class ArchiveWorker(threading.Thread):
         self._stop_event = threading.Event()
 
     def stop(self):
+        """Request shutdown; in-flight entries stay in processing for the next start to replay."""
         self._stop_event.set()
 
     def run(self):
+        """Replay leftovers once, then archive batches until stop() is signalled."""
         logger.info("归档 Worker 启动")
         # Retry startup replay while Redis is unavailable, so the thread does not exit right after start
         while not self._stop_event.is_set():
@@ -45,6 +54,8 @@ class ArchiveWorker(threading.Thread):
 
         while not self._stop_event.is_set():
             try:
+                # Accounts from the degradation window are repaired before new messages so
+                # recovery is not starved by a continuous message backlog.
                 self._drain_account_pending()
                 batch = self._collect_batch()
                 if not batch:
@@ -60,7 +71,11 @@ class ArchiveWorker(threading.Thread):
     # ---------- Startup replay ----------
 
     def _requeue_processing(self):
-        """Move unacknowledged messages from the previous run back from processing to pending."""
+        """Return unacknowledged messages from the previous run to the pending queue.
+
+        RPOPLPUSH preserves each payload; replay is safe because the unique key absorbs any
+        duplicate that was actually committed before the crash.
+        """
         moved = 0
         while not self._stop_event.is_set():
             raw = self.r.rpoplpush(keys.ARCHIVE_PROCESSING, keys.ARCHIVE_PENDING)
@@ -73,6 +88,12 @@ class ArchiveWorker(threading.Thread):
     # ---------- Fetch batch ----------
 
     def _collect_batch(self):
+        """Claim one batch from pending, blocking up to 1 s for the first message.
+
+        BRPOPLPUSH is the reliable-queue primitive: the item is in processing before it is
+        handed to MySQL, so a crash between claim and commit leaves it replayable. Remaining
+        items use non-blocking RPOPLPUSH to avoid waiting for a full batch.
+        """
         first = self.r.brpoplpush(
             keys.ARCHIVE_PENDING, keys.ARCHIVE_PROCESSING, timeout=1
         )
@@ -89,10 +110,18 @@ class ArchiveWorker(threading.Thread):
     # ---------- Write to database ----------
 
     def _write_batch(self, raw_batch):
+        """Insert valid messages, then acknowledge them in one pipeline.
+
+        Payloads that fail the shape check are removed immediately so they cannot poison the
+        queue. MySQL writes retry every 2 s until they succeed or the worker stops; the raw
+        entries are LREM'd only after the batch commits, which is the at-least-once guarantee.
+        """
         messages, valid_raws = [], []
         for raw in raw_batch:
             try:
                 message = json.loads(raw)
+                # Touching each required key is a cheap presence check: a missing field
+                # raises KeyError and marks the payload malformed.
                 message["id"], message["nickname"], message["content"], message["sent_at"]
             except (ValueError, KeyError, TypeError):
                 logger.warning("丢弃非法归档消息: %s", raw[:120])
@@ -116,6 +145,8 @@ class ArchiveWorker(threading.Thread):
         if self._stop_event.is_set():
             return
 
+        # One pipeline acknowledges the whole committed batch; LREM removes one copy of each
+        # raw value, so a replay that inserted nothing still leaves the queue clean.
         pipe = self.r.pipeline(transaction=False)
         for raw in valid_raws:
             pipe.lrem(keys.ARCHIVE_PROCESSING, 1, raw)
@@ -125,6 +156,12 @@ class ArchiveWorker(threading.Thread):
     # ---------- Fill in degraded accounts ----------
 
     def _drain_account_pending(self):
+        """Re-create accounts queued while MySQL was degraded.
+
+        On failure the raw entry is pushed back and the method returns, so the next pass
+        retries later; malformed entries are dropped. Order is irrelevant because
+        ensure_account is idempotent.
+        """
         while not self._stop_event.is_set():
             raw = self.r.lpop(keys.ACCOUNT_PENDING)
             if raw is None:
@@ -140,6 +177,8 @@ class ArchiveWorker(threading.Thread):
                 logger.info("降级期间账号已补建: %s", nickname)
             except Exception as exc:
                 logger.warning("账号补建失败，稍后重试：%s", exc)
+                # Put the job back before returning; ensure_account is idempotent, so a
+                # retry cannot create a duplicate even if the first attempt half-succeeded.
                 self.r.lpush(keys.ACCOUNT_PENDING, raw)
                 mark_degraded(self.store)
                 time.sleep(2)

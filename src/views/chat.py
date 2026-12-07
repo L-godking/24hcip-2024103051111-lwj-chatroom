@@ -1,7 +1,11 @@
 """Chat room pages and JSON API.
 
-Page rendering and cookies happen in the view layer; all storage reads and writes call the
-service layer. No redis / pymysql client calls appear in this layer.
+The view layer renders templates and reads cookies; every Redis/MySQL operation goes through
+the service layer, so no client is imported here. Hot reads come from Redis with a MySQL
+backfill on a cold cache; history reads hit MySQL with a cursor, never OFFSET.
+
+Error mapping: validation -> 400, spam -> 429 with remaining seconds, stale cursor -> 409,
+storage errors -> 503 plus the degraded flag so the UI can show a banner.
 """
 import logging
 
@@ -19,7 +23,11 @@ chat_bp = Blueprint("chat", __name__)
 
 @chat_bp.after_request
 def refresh_session_cookie(response):
-    """Slide the cookie expiry on authenticated requests, keeping it in sync with the Redis session TTL."""
+    """Re-issue the session cookie after authenticated chat requests.
+
+        The cookie max-age tracks the Redis session TTL so both expire together instead of
+        the cookie outliving a revoked token.
+        """
     token = getattr(g, "token", None)
     if token and getattr(g, "nickname", None):
         response.set_cookie(
@@ -36,6 +44,7 @@ def refresh_session_cookie(response):
 @chat_bp.route("/chat")
 @login_required
 def index():
+    """Render the chat shell with page sizes, content limits and degradation state."""
     return render_template(
         "chat.html",
         nickname=g.nickname,
@@ -50,7 +59,12 @@ def index():
 @chat_bp.route("/api/messages/hot")
 @login_required
 def hot_messages():
-    """Read hot messages: read Redis first; only on a miss fall back to MySQL and backfill at most the latest 200."""
+    """Return hot messages, online users and storage state.
+
+        Fast path is Redis only. An empty hot list triggers one MySQL backfill capped at
+        HOT_WINDOW_SIZE; if a backfill is already running this request returns whatever is
+        available. A Redis failure marks degradation and returns 503.
+        """
     realtime = services()["realtime"]
     persistent = services()["persistent"]
     limit = request.args.get("limit", current_app.config["HOT_PAGE_SIZE"], type=int)
@@ -83,7 +97,11 @@ def hot_messages():
 @chat_bp.route("/api/messages/history")
 @login_required
 def history_messages():
-    """Read history: MySQL only, paging backwards by primary-key cursor."""
+    """Return one page of older messages using a cursor.
+
+        Accepts before_id (MySQL id) or before_key (Redis idempotency key). A key that is not
+        yet archived returns 409 so the client can retry; MySQL errors return 503.
+        """
     persistent = services()["persistent"]
     before_id = request.args.get("before_id", type=int)
     before_key = (request.args.get("before_key") or "").strip()
@@ -120,7 +138,11 @@ def history_messages():
 @chat_bp.route("/api/messages", methods=["POST"])
 @login_required
 def send_message():
-    """Send a message: write Redis only and return on success; archiving is completed asynchronously by the background Worker."""
+    """Accept one message: write through the realtime service and return 201.
+
+        The response is sent before MySQL persistence, which happens asynchronously. Spam
+        returns 429 with the remaining seconds, validation 400, Redis errors 503.
+        """
     payload = request.get_json(silent=True) or {}
     content = payload.get("content", "")
     try:
@@ -149,6 +171,7 @@ def send_message():
 @chat_bp.route("/api/online")
 @login_required
 def online():
+    """Return the current online nicknames and count."""
     try:
         users = services()["realtime"].online_users()
     except Exception:
@@ -160,6 +183,7 @@ def online():
 @chat_bp.route("/api/heartbeat", methods=["POST"])
 @login_required
 def heartbeat():
+    """Refresh the caller's presence timestamp; failures return 503."""
     try:
         services()["realtime"].heartbeat(g.nickname)
     except Exception:

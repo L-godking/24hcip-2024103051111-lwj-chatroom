@@ -1,4 +1,10 @@
-"""Centralized config: everything comes from environment variables or .env, keeping credentials out of code."""
+"""Centralized configuration resolved from environment variables and an optional .env file.
+
+All tunables live here as class attributes so the factory can load them with from_object;
+no credential or deployment-specific value is hard-coded. .env is parsed at import time and
+only fills variables that are not already set, so real environment values always win.
+Integer/boolean helpers fall back to their defaults on malformed input.
+"""
 import os
 from pathlib import Path
 
@@ -7,7 +13,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def _load_dotenv(path: Path) -> None:
-    """Minimal .env parser that avoids extra dependencies; existing environment variables take precedence."""
+    """Parse KEY=VALUE lines into os.environ without overriding existing variables.
+
+    Blank lines, comments and lines without "=" are ignored; surrounding quotes are stripped.
+    """
     if not path.exists():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -40,6 +49,8 @@ def _bool(name: str, default: bool) -> bool:
 
 
 class Config:
+    """Single source of runtime settings, loaded by create_app via from_object."""
+
     # Flask
     SECRET_KEY = _str("SECRET_KEY", "dev-only-secret-change-me")
     SESSION_COOKIE_NAME = "chat_token"
@@ -61,16 +72,16 @@ class Config:
     REDIS_KEY_PREFIX = _str("REDIS_KEY_PREFIX", "chat")
 
     # Business parameters
-    SESSION_TTL = _int("SESSION_TTL", 1800)          # Re-login required after 30 minutes of inactivity
-    HOT_WINDOW_SIZE = _int("HOT_WINDOW_SIZE", 200)   # Redis hot window upper limit
-    HOT_PAGE_SIZE = _int("HOT_PAGE_SIZE", 20)        # First-screen item count
-    HISTORY_PAGE_SIZE = _int("HISTORY_PAGE_SIZE", 20)
-    SPAM_WINDOW = _int("SPAM_WINDOW", 120)           # Duplicate-content limit window
-    MAX_CONTENT_LEN = _int("MAX_CONTENT_LEN", 500)
-    NICKNAME_MIN_LEN = 1
+    SESSION_TTL = _int("SESSION_TTL", 1800)          # Sliding session and cookie lifetime
+    HOT_WINDOW_SIZE = _int("HOT_WINDOW_SIZE", 200)   # Max messages held in the Redis hot list
+    HOT_PAGE_SIZE = _int("HOT_PAGE_SIZE", 20)        # Default hot messages per first screen
+    HISTORY_PAGE_SIZE = _int("HISTORY_PAGE_SIZE", 20)  # Cursor page size for MySQL history
+    SPAM_WINDOW = _int("SPAM_WINDOW", 120)           # Seconds identical content stays rejected
+    MAX_CONTENT_LEN = _int("MAX_CONTENT_LEN", 500)   # Must fit messages.content VARCHAR(500)
+    NICKNAME_MIN_LEN = 1                             # Must match accounts.nickname limits
     NICKNAME_MAX_LEN = 32
-    OFFLINE_TIMEOUT = _int("OFFLINE_TIMEOUT", 600)   # 10 minutes of inactivity counts as offline
-    ARCHIVE_BATCH_SIZE = _int("ARCHIVE_BATCH_SIZE", 50)
+    OFFLINE_TIMEOUT = _int("OFFLINE_TIMEOUT", 600)   # Presence older than this is pruned
+    ARCHIVE_BATCH_SIZE = _int("ARCHIVE_BATCH_SIZE", 50)  # Rows per archive INSERT batch
 
     # Background thread cadence
     ONLINE_SWEEP_INTERVAL = 30

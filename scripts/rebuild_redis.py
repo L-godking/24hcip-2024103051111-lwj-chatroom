@@ -1,4 +1,9 @@
-"""Redis rebuild script: rebuild the nickname set and the latest 200 hot messages from MySQL.
+"""Rebuild the Redis nickname set and hot window from MySQL after a flush.
+
+Precondition: MySQL is the source of truth and is reachable. The script clears the nickname
+set and hot list, re-adds all accounts, backfills the newest 200 messages and immediately
+reconciles the result. Exit code 0 means missing/extra nicknames and missing hot messages
+all total zero; any difference is printed with up to 10 samples.
 
 Usage: python scripts/rebuild_redis.py
 Acceptance criterion: zero differences against MySQL after the rebuild.
@@ -13,6 +18,7 @@ from src.services import keys
 
 
 def main():
+    """Rebuild Redis state, print a reconciliation summary, return 0 when the diff is 0."""
     _app, realtime, persistent, store = bootstrap()
     r = store.client
 
