@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}聊天室 · {{ nickname }}{% endblock %}
+{% block body %}
+<div class="app" id="app"
+     data-nickname="{{ nickname }}"
+     data-hot-page-size="{{ hot_page_size }}"
+     data-history-page-size="{{ history_page_size }}"
+     data-max-content-len="{{ max_content_len }}"
+     data-spam-window="{{ spam_window }}">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <h1>内部聊天室</h1>
+        <p class="brand-sub">热窗口 200 条 · 历史永久</p>
+      </div>
+    </div>
+
+    <div class="me-card">
+      <span class="avatar" id="avatar">{{ nickname[0] }}</span>
+      <div>
+        <div class="me-name">{{ nickname }}</div>
+        <div class="me-status">已登录</div>
+      </div>
+    </div>
+
+    <div class="online-head">
+      <span>在线用户</span>
+      <span class="badge" id="online-count">0</span>
+    </div>
+    <ul class="online-list" id="online-list"></ul>
+
+    <a class="logout" href="{{ url_for('auth.logout') }}">退出登录</a>
+  </aside>
+
+  <main class="main">
+    <header class="chat-header">
+      <div>
+        <h2># 公共频道</h2>
+        <p class="chat-sub">当前以 <strong>{{ nickname }}</strong> 的身份发言</p>
+      </div>
+      <span class="conn-state" id="conn-state">实时同步中</span>
+    </header>
+
+    <div class="banner banner-warn" id="degraded-banner" {% if not degraded %}hidden{% endif %}>
+      MySQL 暂时不可用，正在降级运行：消息仍可发送，历史查询与登录归档稍后恢复。
+    </div>
+
+    <div class="history-bar">
+      <button type="button" class="ghost-btn" id="load-history">加载更早消息</button>
+      <span class="history-tip" id="history-tip"></span>
+    </div>
+
+    <section class="messages" id="messages">
+      <div class="message-list" id="message-list"></div>
+    </section>
+
+    <footer class="composer">
+      <textarea id="input" maxlength="{{ max_content_len }}" rows="2"
+                placeholder="输入消息，Enter 发送，Shift + Enter 换行"></textarea>
+      <div class="composer-foot">
+        <span class="counter" id="counter">0/{{ max_content_len }}</span>
+        <span class="send-error" id="send-error"></span>
+        <button type="button" class="send-btn" id="send">发送</button>
+      </div>
+    </footer>
+  </main>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/chat.js') }}"></script>
+{% endblock %}

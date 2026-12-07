@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}登录 · 内部聊天室{% endblock %}
+{% block body %}
+<div class="login-page">
+  <section class="login-card">
+    <div class="login-brand">
+      <span class="dot"></span>
+      <h1>内部聊天室</h1>
+      <p class="subtitle">50 人以内的小型聊天室 · 实时在 Redis，历史在 MySQL</p>
+    </div>
+
+    {% if degraded %}
+    <div class="banner banner-warn">MySQL 暂不可用，登录将以降级模式放行，历史消息可能暂不可查。</div>
+    {% endif %}
+
+    {% if error %}
+    <div class="banner banner-error">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('auth.login_post') }}" class="login-form" autocomplete="off">
+      <label for="nickname">昵称</label>
+      <input id="nickname" name="nickname" type="text" maxlength="{{ nickname_max_len }}"
+             placeholder="请输入 1 至 {{ nickname_max_len }} 位昵称" required autofocus>
+      <button type="submit">进入聊天室</button>
+    </form>
+
+    <p class="login-hint">同一昵称同时只能有一个在线会话；30 分钟无操作需重新登录。</p>
+    <div class="tech-tags">
+      <span>Flask</span><span>Redis 5.0</span><span>MySQL 8.0</span>
+    </div>
+  </section>
+</div>
+{% endblock %}
