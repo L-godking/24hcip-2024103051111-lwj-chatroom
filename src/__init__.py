@@ -1,1 +1,1 @@
-"""Flask 应用包。"""
+"""Flask application package."""

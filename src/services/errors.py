@@ -1,24 +1,24 @@
-"""业务异常定义：视图层据此映射 HTTP 状态码与提示文案。"""
+"""Business exception definitions: the view layer maps these to HTTP status codes and messages."""
 
 
 class AppError(Exception):
-    """业务异常基类。"""
+    """Base class for business exceptions."""
 
 
 class ValidationError(AppError):
-    """参数校验失败（400）。"""
+    """Parameter validation failed (400)."""
 
 
 class NicknameTaken(AppError):
-    """昵称被占用或正在登录（409）。"""
+    """Nickname is taken or a login is in progress (409)."""
 
 
 class NotLoggedIn(AppError):
-    """未登录或会话过期（401）。"""
+    """Not logged in or session expired (401)."""
 
 
 class SpamLimited(AppError):
-    """重复内容触发限流（429）。"""
+    """Duplicate content hit the rate limit (429)."""
 
     def __init__(self, remaining_seconds: int):
         self.remaining_seconds = max(1, int(remaining_seconds))
@@ -26,4 +26,4 @@ class SpamLimited(AppError):
 
 
 class StorageUnavailable(AppError):
-    """存储不可用（503）。"""
+    """Storage unavailable (503)."""

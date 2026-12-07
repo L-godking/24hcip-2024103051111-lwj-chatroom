@@ -31,7 +31,7 @@ a { color: var(--accent-2); text-decoration: none; }
 
 button { font-family: inherit; cursor: pointer; }
 
-/* ---------------- 登录页 ---------------- */
+/* ---------------- Login page ---------------- */
 
 .login-page {
   min-height: 100%;
@@ -119,7 +119,7 @@ button { font-family: inherit; cursor: pointer; }
   border-radius: 999px;
 }
 
-/* ---------------- 提示条 ---------------- */
+/* ---------------- Banners ---------------- */
 
 .banner {
   padding: 10px 14px;
@@ -141,7 +141,7 @@ button { font-family: inherit; cursor: pointer; }
   color: #fde68a;
 }
 
-/* ---------------- 聊天页 ---------------- */
+/* ---------------- Chat page ---------------- */
 
 .app { display: flex; height: 100vh; overflow: hidden; }
 

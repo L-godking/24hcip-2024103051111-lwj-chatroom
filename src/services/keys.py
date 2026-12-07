@@ -1,4 +1,4 @@
-"""Redis key 统一登记处：所有 key 都带同一前缀，命名集中维护。"""
+"""Central registry for Redis keys: all keys share one prefix and names are maintained here."""
 from src.config import Config
 
 
@@ -9,40 +9,40 @@ def _k(*parts: str) -> str:
     return ":".join((_PREFIX,) + parts)
 
 
-# 昵称占用集合（Set，不过期，可从账号表全量重建）
+# Nickname reservation set (Set, no expiry, fully rebuildable from the accounts table)
 NICKNAMES = _k("nicknames")
-# 在线集合（Set，易失，定时清理）
+# Online set (Set, volatile, cleaned up periodically)
 ONLINE = _k("online")
-# 昵称 -> 最近活跃时间（Hash，易失）
+# Nickname -> last active time (Hash, volatile)
 ACTIVE = _k("active")
-# 热消息窗口（List，最近 200 条，靠裁剪控长）
+# Hot message window (List, latest 200, length kept by trimming)
 HOT = _k("hot")
-# 热窗口回填互斥锁
+# Hot window backfill mutex
 HOT_BACKFILL_LOCK = _k("hot:backfill:lock")
-# 归档待处理队列 / 处理中队列
+# Archive pending queue / processing queue
 ARCHIVE_PENDING = _k("archive:pending")
 ARCHIVE_PROCESSING = _k("archive:processing")
-# MySQL 降级期间待补建的账号
+# Accounts to be created during MySQL degradation
 ACCOUNT_PENDING = _k("account:pending")
-# MySQL 不可用标记
+# MySQL unavailable flag
 MYSQL_DOWN = _k("mysql:down")
 
 
 def session_key(token: str) -> str:
-    """会话令牌：String，必须有过期时间，不能重建。"""
+    """Session token: String, must expire, cannot be rebuilt."""
     return _k("session", token)
 
 
 def sessions_of_key(nickname: str) -> str:
-    """某昵称当前持有的令牌索引（Set），用于登出/失效清理。"""
+    """Index of tokens currently held by a nickname (Set), used for logout/invalidation cleanup."""
     return _k("sessions", nickname)
 
 
 def spam_key(nickname: str, digest: str) -> str:
-    """刷屏限制标记：String，120 秒过期。"""
+    """Spam limit marker: String, expires in 120 seconds."""
     return _k("spam", nickname, digest)
 
 
 def login_lock_key(nickname: str) -> str:
-    """登录占位互斥锁：String，短 TTL。"""
+    """Login reservation mutex: String with a short TTL."""
     return _k("login:lock", nickname)

@@ -1,4 +1,4 @@
-"""Redis 5.0 访问层：连接池由 redis-py 维护，全局单例注入各服务。"""
+"""Redis 5.0 access layer: the pool is managed by redis-py; a global singleton is injected into each service."""
 import logging
 
 import redis

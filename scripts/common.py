@@ -1,4 +1,4 @@
-"""脚本公共工具：引导应用、清理测试数据、追加测试报告。"""
+"""Shared script utilities: bootstrap the app, clean test data, append test reports."""
 import json
 import os
 import sys
@@ -14,7 +14,7 @@ from src.services import keys  # noqa: E402
 
 
 def bootstrap():
-    """不启动后台线程，便于脚本独占队列做确定性验证。"""
+    """Skip background threads so scripts can own the queues for deterministic verification."""
     app = create_app(start_workers=False)
     services = app.extensions["services"]
     return (
@@ -26,7 +26,7 @@ def bootstrap():
 
 
 def drain_pending(store, persistent, batch_size=200):
-    """把归档队列里的消息直接写入 MySQL（脚本模式下代替 Worker）。"""
+    """Write messages from the archive queue directly to MySQL (replaces the Worker in script mode)."""
     r = store.client
     moved = 0
     while True:
@@ -47,7 +47,7 @@ def drain_pending(store, persistent, batch_size=200):
 
 
 def cleanup_nickname(store, persistent, nickname):
-    """清理测试产生的昵称、会话、在线状态与数据库记录。"""
+    """Clean up nicknames, sessions, online state and database records created by tests."""
     r = store.client
     for token in r.smembers(keys.sessions_of_key(nickname)):
         r.delete(keys.session_key(token))
@@ -65,7 +65,7 @@ def now_text():
 
 
 def append_report(title, lines):
-    """把测试结果追加到 docs/test-report.md，便于直接写进实训报告。"""
+    """Append test results to docs/test-report.md for direct use in the training report."""
     docs = ROOT / "docs"
     docs.mkdir(parents=True, exist_ok=True)
     path = docs / "test-report.md"

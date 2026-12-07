@@ -1,4 +1,4 @@
-"""集中配置：全部通过环境变量或 .env 提供，避免把口令写死在代码里。"""
+"""Centralized config: everything comes from environment variables or .env, keeping credentials out of code."""
 import os
 from pathlib import Path
 
@@ -7,7 +7,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def _load_dotenv(path: Path) -> None:
-    """极简 .env 解析，免去额外依赖；已存在的环境变量优先。"""
+    """Minimal .env parser that avoids extra dependencies; existing environment variables take precedence."""
     if not path.exists():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -60,18 +60,18 @@ class Config:
     REDIS_PASSWORD = _str("REDIS_PASSWORD", "")
     REDIS_KEY_PREFIX = _str("REDIS_KEY_PREFIX", "chat")
 
-    # 业务参数
-    SESSION_TTL = _int("SESSION_TTL", 1800)          # 30 分钟无操作重新登录
-    HOT_WINDOW_SIZE = _int("HOT_WINDOW_SIZE", 200)   # Redis 热窗口上限
-    HOT_PAGE_SIZE = _int("HOT_PAGE_SIZE", 20)        # 首屏条数
+    # Business parameters
+    SESSION_TTL = _int("SESSION_TTL", 1800)          # Re-login required after 30 minutes of inactivity
+    HOT_WINDOW_SIZE = _int("HOT_WINDOW_SIZE", 200)   # Redis hot window upper limit
+    HOT_PAGE_SIZE = _int("HOT_PAGE_SIZE", 20)        # First-screen item count
     HISTORY_PAGE_SIZE = _int("HISTORY_PAGE_SIZE", 20)
-    SPAM_WINDOW = _int("SPAM_WINDOW", 120)           # 重复内容限制窗口
+    SPAM_WINDOW = _int("SPAM_WINDOW", 120)           # Duplicate-content limit window
     MAX_CONTENT_LEN = _int("MAX_CONTENT_LEN", 500)
     NICKNAME_MIN_LEN = 1
     NICKNAME_MAX_LEN = 32
-    OFFLINE_TIMEOUT = _int("OFFLINE_TIMEOUT", 600)   # 10 分钟无活动视为离线
+    OFFLINE_TIMEOUT = _int("OFFLINE_TIMEOUT", 600)   # 10 minutes of inactivity counts as offline
     ARCHIVE_BATCH_SIZE = _int("ARCHIVE_BATCH_SIZE", 50)
 
-    # 后台线程节奏
+    # Background thread cadence
     ONLINE_SWEEP_INTERVAL = 30
     HEALTH_CHECK_INTERVAL = 3

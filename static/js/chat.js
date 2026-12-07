@@ -1,4 +1,4 @@
-/* 聊天室前端：轮询热消息、加载历史、发送、在线状态与心跳。 */
+/* Chat frontend: poll hot messages, load history, send, online status and heartbeat. */
 (function () {
   "use strict";
 
@@ -29,7 +29,7 @@
   var historyLoading = false;
   var firstLoad = true;
 
-  // ---------------- 基础工具 ----------------
+  // ---------------- Basic helpers ----------------
 
   function escapeId(id) {
     return String(id).replace(/"/g, "");
@@ -89,13 +89,13 @@
     connStateEl.style.color = ok ? "var(--accent)" : "var(--danger)";
   }
 
-  // ---------------- 渲染 ----------------
+  // ---------------- Rendering ----------------
 
   function mergeMessages(messages) {
     messages.forEach(function (msg) {
       var existing = messagesById.get(msg.id);
       if (existing) {
-        // 保留已从 MySQL 历史页拿到的 db_id，避免丢失翻页游标
+        // Keep the db_id obtained from the MySQL history page to avoid losing the paging cursor
         if (!existing.db_id && msg.db_id) existing.db_id = msg.db_id;
       } else {
         messagesById.set(msg.id, msg);
@@ -180,7 +180,7 @@
     onlineCountEl.textContent = String(count != null ? count : (users || []).length);
   }
 
-  // ---------------- 数据加载 ----------------
+  // ---------------- Data loading ----------------
 
   async function loadHot(forceScroll) {
     var shouldScroll = forceScroll || firstLoad || isNearBottom();
@@ -265,7 +265,7 @@
     messagesEl.scrollTop = messagesEl.scrollHeight - oldHeight;
   }
 
-  // ---------------- 发送与心跳 ----------------
+  // ---------------- Sending and heartbeat ----------------
 
   function updateCounter() {
     counterEl.textContent = inputEl.value.length + "/" + maxLen;
@@ -307,11 +307,11 @@
     try {
       await api("/api/heartbeat", { method: "POST" });
     } catch (e) {
-      /* 心跳失败由下一轮请求恢复，不打断用户 */
+      /* Heartbeat failures recover on the next round; do not interrupt the user */
     }
   }
 
-  // ---------------- 事件绑定 ----------------
+  // ---------------- Event binding ----------------
 
   historyBtn.addEventListener("click", loadHistory);
   sendBtn.addEventListener("click", sendMessage);

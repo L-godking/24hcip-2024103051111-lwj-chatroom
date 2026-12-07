@@ -1,6 +1,7 @@
-"""响应时间与落地时延验证：发送接口 P95、历史量增长后的对比、归档时延。
+"""Response time and persistence-latency checks: send API P95, comparison after history
+growth, and archive latency.
 
-用法：python scripts/latency_test.py
+Usage: python scripts/latency_test.py
 """
 import os
 import sys
@@ -51,14 +52,14 @@ def main():
         print("登录失败：HTTP %s" % login.status_code)
         return 1
 
-    # 第一批：空库附近
+    # First batch: near-empty database
     first = measure_send(client, "first", 200)
-    # 追加 1000 条历史量
+    # Append 1000 historical messages
     for index in range(1000):
         realtime.send_message(
             nickname, "volume-%d-%s" % (index, uuid.uuid4().hex[:6])
         )
-    # 等待队列消化
+    # Wait for the queue to drain
     deadline = time.time() + 30
     while time.time() < deadline:
         pending = store.client.llen(keys.ARCHIVE_PENDING)

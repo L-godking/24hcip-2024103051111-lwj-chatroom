@@ -1,6 +1,8 @@
-"""持久服务层（MySQL）：账号落库、消息归档、登录审计、历史分页。
+"""Persistent service layer (MySQL): account persistence, message archiving, login audit,
+and history pagination.
 
-本层不参与毫秒级限流判定；所有写入均带唯一约束或幂等键，重复执行结果一致。
+This layer does not take part in millisecond-level rate limiting; every write carries a
+unique constraint or idempotency key, so repeated execution yields the same result.
 """
 import logging
 from datetime import datetime
@@ -17,7 +19,7 @@ def _ms(dt):
 
 
 def _row_to_message(row):
-    """把 MySQL 行转换为与 Redis 消息体一致的字段结构。"""
+    """Convert a MySQL row into the same field structure as the Redis message body."""
     return {
         "id": row["idempotency_key"],
         "db_id": row["id"],
@@ -32,10 +34,10 @@ class PersistentService:
         self.pool = pool
         self.config = config
 
-    # ---------- 账号与审计 ----------
+    # ---------- Accounts and audit ----------
 
     def record_login(self, nickname, source_ip):
-        """账号落库 + 登录审计；借用昵称唯一约束做最终裁决。"""
+        """Persist the account and write the login audit; the nickname unique constraint is the final arbiter."""
         sql_account = (
             "INSERT INTO accounts (nickname, created_at, last_login_at, status) "
             "VALUES (%s, NOW(3), NOW(3), 'active') "
@@ -70,7 +72,7 @@ class PersistentService:
             logger.warning("登出审计失败（忽略）: %s", exc)
 
     def ensure_account(self, nickname):
-        """补建账号（降级期间登录的用户在 MySQL 恢复后补齐）。"""
+        """Create the account if missing (users who logged in while degraded are filled in after MySQL recovers)."""
         sql = (
             "INSERT INTO accounts (nickname, created_at, last_login_at, status) "
             "VALUES (%s, NOW(3), NOW(3), 'active') "
@@ -93,10 +95,10 @@ class PersistentService:
         rows = self.pool.fetchall("SELECT nickname FROM accounts ORDER BY nickname")
         return [row["nickname"] for row in rows]
 
-    # ---------- 消息归档 ----------
+    # ---------- Message archiving ----------
 
     def save_messages_batch(self, messages):
-        """批量幂等归档：idempotency_key 唯一，重复投递被 INSERT IGNORE 丢弃。"""
+        """Batch idempotent archiving: idempotency_key is unique, duplicate deliveries are dropped by INSERT IGNORE."""
         if not messages:
             return 0
         sql = (
@@ -115,10 +117,10 @@ class PersistentService:
         ]
         return self.pool.executemany(sql, rows)
 
-    # ---------- 历史查询 ----------
+    # ---------- History queries ----------
 
     def latest_messages(self, limit=200):
-        """最近 N 条，按新到旧返回，用于热窗口回源。"""
+        """Latest N messages, newest first, used to refill the hot window."""
         rows = self.pool.fetchall(
             "SELECT id, idempotency_key, nickname, content, sent_at "
             "FROM messages ORDER BY id DESC LIMIT %s",
@@ -127,9 +129,10 @@ class PersistentService:
         return [_row_to_message(row) for row in rows]
 
     def history_page(self, before_db_id=None, limit=None):
-        """按主键游标向前翻页，返回 (消息列表, 是否还有更早)。
+        """Page backwards by primary-key cursor; returns (message list, has_earlier).
 
-        不使用 OFFSET，避免深分页变慢；返回 limit+1 条用于判断是否还有更早一页。
+        No OFFSET is used to avoid slow deep pagination; limit+1 rows are fetched to tell
+        whether an earlier page exists.
         """
         limit = int(limit or self.config["HISTORY_PAGE_SIZE"])
         if before_db_id:
@@ -148,7 +151,7 @@ class PersistentService:
         return [_row_to_message(row) for row in rows[:limit]], has_more
 
     def db_id_of(self, idempotency_key):
-        """把 Redis 消息体里的幂等键解析成 MySQL 自增主键，作为翻页游标。"""
+        """Resolve the idempotency key from a Redis message body into the MySQL auto-increment primary key, used as the pagination cursor."""
         row = self.pool.fetchone(
             "SELECT id FROM messages WHERE idempotency_key = %s",
             (idempotency_key,),
@@ -160,7 +163,7 @@ class PersistentService:
         return int(row["c"]) if row else 0
 
     def existing_idempotency_keys(self, keys):
-        """对账用：返回给定幂等键中已存在于 MySQL 的部分。"""
+        """For reconciliation: return the given idempotency keys that already exist in MySQL."""
         keys = list(keys)
         if not keys:
             return set()

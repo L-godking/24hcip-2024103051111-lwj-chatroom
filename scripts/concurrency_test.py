@@ -1,6 +1,7 @@
-"""并发正确性验证：昵称唯一、重复内容限流、并发发送、老用户回归。
+"""Concurrency correctness checks: nickname uniqueness, duplicate-content rate limiting,
+concurrent sending, and returning-user regression.
 
-用法：python scripts/concurrency_test.py
+Usage: python scripts/concurrency_test.py
 """
 import json
 import os
@@ -32,7 +33,7 @@ def test_concurrent_login(realtime, persistent):
         except NicknameTaken:
             with lock:
                 results.append("taken")
-        except Exception as exc:  # 记录异常，避免线程静默退出
+        except Exception as exc:  # Record the exception so the thread does not exit silently
             with lock:
                 results.append("error:%s" % exc)
 

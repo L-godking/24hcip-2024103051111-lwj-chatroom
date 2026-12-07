@@ -1,6 +1,6 @@
-"""造数脚本：向聊天室写入指定条数消息，并同步落到 MySQL。
+"""Seed script: write the given number of messages into the chat room and persist them to MySQL.
 
-用法：
+Usage:
     python scripts/seed.py --count 300
     python scripts/seed.py --count 1000 --nick history_seed
 """
@@ -32,7 +32,7 @@ def main():
             print("已发送 %d/%d" % (index + 1, args.count))
 
     archived = drain_pending(store, persistent)
-    # 造数结束后不保留在线状态
+    # Do not keep the online state after seeding
     store.client.srem(keys.ONLINE, nickname)
     store.client.hdel(keys.ACTIVE, nickname)
 

@@ -1,7 +1,7 @@
-"""Redis 重建脚本：从 MySQL 重建昵称集合与最近 200 条热消息。
+"""Redis rebuild script: rebuild the nickname set and the latest 200 hot messages from MySQL.
 
-用法：python scripts/rebuild_redis.py
-验收判据：重建后与 MySQL 比对差异为 0。
+Usage: python scripts/rebuild_redis.py
+Acceptance criterion: zero differences against MySQL after the rebuild.
 """
 import os
 import sys
@@ -16,19 +16,19 @@ def main():
     _app, realtime, persistent, store = bootstrap()
     r = store.client
 
-    # 1. 昵称占用集合：从账号表全量重建
+    # 1. Nickname reservation set: rebuild in full from the accounts table
     db_nicknames = persistent.all_nicknames()
     r.delete(keys.NICKNAMES)
     if db_nicknames:
         r.sadd(keys.NICKNAMES, *db_nicknames)
 
-    # 2. 热窗口：只回填最近 200 条
+    # 2. Hot window: backfill only the latest 200 messages
     latest = persistent.latest_messages(200)
     r.delete(keys.HOT)
-    r.delete(keys.HOT_BACKFILL_LOCK)  # 清理可能残留的回填锁
+    r.delete(keys.HOT_BACKFILL_LOCK)  # Clear any leftover backfill lock
     realtime.backfill_hot(latest)
 
-    # 3. 重建后对账
+    # 3. Reconcile after the rebuild
     redis_nicknames = set(r.smembers(keys.NICKNAMES))
     db_nickname_set = set(db_nicknames)
     hot_ids = {message["id"] for message in realtime.hot_messages(200)}

@@ -1,4 +1,4 @@
-"""Flask 应用工厂：装配存储、服务、路由与后台线程。"""
+"""Flask application factory: wire up storage, services, routes and background threads."""
 import logging
 
 from flask import Flask, jsonify

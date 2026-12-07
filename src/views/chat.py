@@ -1,7 +1,7 @@
-"""聊天室页面与 JSON 接口。
+"""Chat room pages and JSON API.
 
-页面渲染与 Cookie 在视图层完成；所有存储读写都调用服务层，
-本层不出现 redis / pymysql 客户端调用。
+Page rendering and cookies happen in the view layer; all storage reads and writes call the
+service layer. No redis / pymysql client calls appear in this layer.
 """
 import logging
 
@@ -19,7 +19,7 @@ chat_bp = Blueprint("chat", __name__)
 
 @chat_bp.after_request
 def refresh_session_cookie(response):
-    """已登录请求滑动续期 Cookie，与 Redis 会话 TTL 保持一致。"""
+    """Slide the cookie expiry on authenticated requests, keeping it in sync with the Redis session TTL."""
     token = getattr(g, "token", None)
     if token and getattr(g, "nickname", None):
         response.set_cookie(
@@ -50,7 +50,7 @@ def index():
 @chat_bp.route("/api/messages/hot")
 @login_required
 def hot_messages():
-    """读热消息：先读 Redis；为空才回源 MySQL，并只回填最近 200 条。"""
+    """Read hot messages: read Redis first; only on a miss fall back to MySQL and backfill at most the latest 200."""
     realtime = services()["realtime"]
     persistent = services()["persistent"]
     limit = request.args.get("limit", current_app.config["HOT_PAGE_SIZE"], type=int)
@@ -83,7 +83,7 @@ def hot_messages():
 @chat_bp.route("/api/messages/history")
 @login_required
 def history_messages():
-    """读历史：只走 MySQL，按主键游标向前翻页。"""
+    """Read history: MySQL only, paging backwards by primary-key cursor."""
     persistent = services()["persistent"]
     before_id = request.args.get("before_id", type=int)
     before_key = (request.args.get("before_key") or "").strip()
@@ -94,7 +94,7 @@ def history_messages():
 
     try:
         if before_key and not before_id:
-            # 热消息来自 Redis，只有幂等键；先解析成 MySQL 主键再翻页
+            # Hot messages come from Redis with only an idempotency key; resolve it to a MySQL primary key before paging
             before_id = persistent.db_id_of(before_key)
             if before_id is None:
                 return (
@@ -120,7 +120,7 @@ def history_messages():
 @chat_bp.route("/api/messages", methods=["POST"])
 @login_required
 def send_message():
-    """发送消息：只写 Redis，成功即返回；归档由后台 Worker 异步完成。"""
+    """Send a message: write Redis only and return on success; archiving is completed asynchronously by the background Worker."""
     payload = request.get_json(silent=True) or {}
     content = payload.get("content", "")
     try:

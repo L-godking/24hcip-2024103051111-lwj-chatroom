@@ -1,7 +1,8 @@
-"""实时服务层（Redis）：昵称占位、令牌、热消息窗口、刷屏判定、在线状态。
+"""Realtime service layer (Redis): nickname reservation, tokens, hot message window, spam
+detection, and online status.
 
-本层只操作 Redis，不落 MySQL、不做历史分页。
-所有“判断+写入”的关键路径都收敛为单条原子命令或带互斥锁的临界区。
+This layer only touches Redis; it never writes MySQL or paginates history. Every critical
+"check + write" path is reduced to a single atomic command or a mutex-guarded critical section.
 """
 import hashlib
 import json
@@ -25,7 +26,7 @@ class RealtimeService:
         self.config = config
 
     def _release_lock(self, lock_key, lock_value):
-        """只删除自己持有的锁：WATCH + MULTI 保证比较与删除原子。"""
+        """Delete only the lock we hold: WATCH + MULTI make the compare-and-delete atomic."""
         with self.r.pipeline() as pipe:
             while True:
                 try:
@@ -40,7 +41,7 @@ class RealtimeService:
                 except redis.WatchError:
                     continue
 
-    # ---------- 昵称与会话 ----------
+    # ---------- Nicknames and sessions ----------
 
     @staticmethod
     def normalize_nickname(nickname):
@@ -54,14 +55,14 @@ class RealtimeService:
         return nickname
 
     def login(self, nickname):
-        """昵称占位并签发令牌。
+        """Reserve the nickname and issue a token.
 
-        规则：
-        - 昵称已被占用且当前在线：拒绝（同一昵称同时只允许一个会话）；
-        - 昵称已注册但离线：视为老用户回归，允许重新登录；
-        - 昵称未注册：SADD 占位后允许登录。
-        并发下用 SET NX 登录锁把“判重 + 占位 + 上线”变成串行临界区，
-        因此同一昵称并发登录只会有一个成功。
+        Rules:
+        - Nickname taken and currently online: reject (only one session per nickname at a time);
+        - Nickname registered but offline: treated as a returning user, re-login allowed;
+        - Nickname not registered: SADD reserves it, then login is allowed.
+        Under concurrency a SET NX login lock turns "check + reserve + go online" into a
+        serial critical section, so only one concurrent login per nickname can succeed.
         """
         nickname = self.normalize_nickname(nickname)
         lock_key = keys.login_lock_key(nickname)
@@ -73,10 +74,10 @@ class RealtimeService:
             if self.r.sismember(keys.ONLINE, nickname):
                 raise NicknameTaken("该昵称当前已在线，请更换昵称")
 
-            # 集合占位：已注册昵称重复 SADD 返回 0，不影响老用户回归
+            # Set reservation: repeating SADD on a registered nickname returns 0 and does not affect returning users
             self.r.sadd(keys.NICKNAMES, nickname)
 
-            # 同一昵称只保留最新一个会话，踢掉残留令牌
+            # Keep only the newest session per nickname; kick out leftover tokens
             old_tokens = self.r.smembers(keys.sessions_of_key(nickname))
             if old_tokens:
                 cleanup = self.r.pipeline(transaction=False)
@@ -101,11 +102,11 @@ class RealtimeService:
         finally:
             try:
                 self._release_lock(lock_key, lock_value)
-            except Exception:  # 释放锁失败不影响登录结果
+            except Exception:  # Lock release failure does not affect the login result
                 logger.warning("释放登录锁失败: %s", nickname, exc_info=True)
 
     def current_user(self, token):
-        """校验令牌并滑动续期；返回昵称或 None。"""
+        """Validate the token and slide its expiry; return the nickname or None."""
         if not token:
             return None
         try:
@@ -151,10 +152,10 @@ class RealtimeService:
         pipe.hset(keys.ACTIVE, nickname, now)
         pipe.execute()
 
-    # ---------- 在线状态 ----------
+    # ---------- Online status ----------
 
     def online_users(self):
-        """返回在线昵称列表（自动剔除超时成员）。"""
+        """Return the list of online nicknames (timed-out members are removed automatically)."""
         now = time.time()
         members = self.r.smembers(keys.ONLINE)
         if not members:
@@ -183,7 +184,7 @@ class RealtimeService:
         pipe.execute()
 
     def sweep_online(self):
-        """后台定时清理：10 分钟无活动视为离线（不删除仍在有效期内的令牌）。"""
+        """Background periodic cleanup: 10 minutes of inactivity counts as offline (tokens still valid are not deleted)."""
         removed = []
         now = time.time()
         for nickname in self.r.smembers(keys.ONLINE):
@@ -198,12 +199,14 @@ class RealtimeService:
             logger.info("清理离线用户 %d 个: %s", len(removed), removed)
         return removed
 
-    # ---------- 消息 ----------
+    # ---------- Messages ----------
 
     def send_message(self, nickname, content):
-        """发送消息：先原子限流，再原子写入热窗口与归档队列。
+        """Send a message: apply the atomic rate limit first, then atomically write to the hot
+        window and the archive queue.
 
-        返回消息体；同一昵称 120 秒内相同内容会抛出 SpamLimited。
+        Returns the message body; identical content from the same nickname within 120
+        seconds raises SpamLimited.
         """
         if not isinstance(content, str):
             raise ValidationError("消息内容必须是字符串")
@@ -215,7 +218,7 @@ class RealtimeService:
 
         digest = hashlib.sha1(content.encode("utf-8")).hexdigest()
         spam_key = keys.spam_key(nickname, digest)
-        # SET NX EX 单条命令完成“判定 + 写入 + 过期”
+        # A single SET NX EX command performs "check + write + expire"
         accepted = self.r.set(
             spam_key, "1", nx=True, ex=self.config["SPAM_WINDOW"]
         )
@@ -232,16 +235,16 @@ class RealtimeService:
         payload = json.dumps(message, ensure_ascii=False)
         try:
             pipe = self.r.pipeline(transaction=True)
-            # 热窗口：头插新消息并按上限裁剪
+            # Hot window: prepend the new message and trim to the size limit
             pipe.lpush(keys.HOT, payload)
             pipe.ltrim(keys.HOT, 0, self.config["HOT_WINDOW_SIZE"] - 1)
-            # 写后异步落库：只进队列，不在请求内写 MySQL（LPUSH + BRPOPLPUSH 为 FIFO）
+            # Write-behind persistence: enqueue only, no MySQL write inside the request (LPUSH + BRPOPLPUSH is FIFO)
             pipe.lpush(keys.ARCHIVE_PENDING, payload)
             pipe.sadd(keys.ONLINE, nickname)
             pipe.hset(keys.ACTIVE, nickname, int(time.time()))
             pipe.execute()
         except Exception:
-            # 写入失败时释放限流标记，避免误锁用户
+            # Release the rate-limit marker on write failure to avoid wrongly locking the user
             self.r.delete(spam_key)
             raise
         return message
@@ -262,15 +265,15 @@ class RealtimeService:
         return self.r.llen(keys.HOT)
 
     def backfill_hot(self, messages):
-        """回源 MySQL 后回填热窗口，最多写最近 200 条。
+        """Refill the hot window after sourcing from MySQL, writing at most the latest 200.
 
-        messages 需为“新到旧”顺序，返回实际写入条数。
+        messages must be in newest-to-oldest order; returns the number actually written.
         """
         if not messages:
             return 0
         if self.r.llen(keys.HOT) > 0:
             return 0
-        # 回填互斥：避免并发回源重复灌入
+        # Backfill mutex: prevent concurrent refills from double-loading
         if not self.r.set(keys.HOT_BACKFILL_LOCK, "1", nx=True, ex=5):
             return 0
         try:
@@ -279,7 +282,7 @@ class RealtimeService:
             limited = messages[: self.config["HOT_WINDOW_SIZE"]]
             pipe = self.r.pipeline(transaction=True)
             pipe.delete(keys.HOT)
-            for message in limited:  # 新到旧依次 RPUSH，列表头仍是最新
+            for message in limited:  # RPUSH newest-to-oldest so the list head stays newest
                 pipe.rpush(keys.HOT, json.dumps(message, ensure_ascii=False))
             pipe.ltrim(keys.HOT, 0, self.config["HOT_WINDOW_SIZE"] - 1)
             pipe.execute()

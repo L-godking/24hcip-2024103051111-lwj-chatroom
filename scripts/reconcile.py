@@ -1,10 +1,11 @@
-"""两库对账脚本：只报告差异，不自动修复。
+"""Cross-store reconciliation script: report differences only, never auto-repair.
 
-检查项：
-1. Redis 昵称集合与 MySQL 账号表差异；
-2. Redis 热窗口中的消息是否都能在 MySQL 找到（未归档但仍在队列中的单独列出）；
-3. 队列积压与消息总量。
-用法：python scripts/reconcile.py
+Checks:
+1. Differences between the Redis nickname set and the MySQL accounts table;
+2. Whether every message in the Redis hot window can be found in MySQL (messages not yet
+   archived but still in the queue are listed separately);
+3. Queue backlog and total message count.
+Usage: python scripts/reconcile.py
 """
 import json
 import os

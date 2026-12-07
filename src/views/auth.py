@@ -1,4 +1,4 @@
-"""登录 / 登出路由：视图层只处理表单、Cookie 与提示，存储访问交给服务层。"""
+"""Login / logout routes: the view layer only handles forms, cookies and messages; storage access is delegated to the service layer."""
 import json
 import logging
 import time
@@ -68,7 +68,7 @@ def login_post():
             503,
         )
 
-    # 持久服务层：账号落库 + 登录审计；失败则降级放行并排队补写
+    # Persistent service layer: persist the account and write the login audit; on failure allow degraded access and enqueue a backfill
     try:
         persistent.record_login(nickname, client_ip())
     except StorageUnavailable:

@@ -1,1 +1,1 @@
-"""脚本包。"""
+"""Scripts package."""

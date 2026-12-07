@@ -1,4 +1,4 @@
-"""路由层公共工具：取服务、登录校验、客户端 IP。"""
+"""Shared route-layer helpers: get services, enforce login, client IP."""
 from functools import wraps
 
 from flask import current_app, g, jsonify, redirect, request, url_for
@@ -20,7 +20,7 @@ def client_ip():
 
 
 def login_required(view):
-    """视图层只做 Cookie 读取与跳转，存储访问全部交给服务层。"""
+    """The view layer only reads the cookie and redirects; all storage access is delegated to the service layer."""
 
     @wraps(view)
     def wrapper(*args, **kwargs):

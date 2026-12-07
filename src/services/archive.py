@@ -1,10 +1,12 @@
-"""写后异步归档 Worker。
+"""Write-behind asynchronous archive Worker.
 
-请求只写 Redis，Worker 从归档队列批量取消息，幂等写入 MySQL：
-- 可靠队列：BRPOPLPUSH 把消息从 pending 原子移动到 processing；
-- 提交成功后再从 processing 删除；
-- 进程被杀或 MySQL 不可用时，消息仍留在 processing，重启后回补；
-- idempotency_key 唯一，重复投递被 INSERT IGNORE 丢弃。
+Requests only write to Redis; the Worker pulls messages from the archive queue in batches
+and writes them idempotently to MySQL:
+- Reliable queue: BRPOPLPUSH atomically moves messages from pending to processing;
+- After a successful commit the message is removed from processing;
+- If the process is killed or MySQL is unavailable, messages stay in processing and are
+  replayed on restart;
+- idempotency_key is unique, so duplicate deliveries are dropped by INSERT IGNORE.
 """
 import json
 import logging
@@ -31,7 +33,7 @@ class ArchiveWorker(threading.Thread):
 
     def run(self):
         logger.info("归档 Worker 启动")
-        # Redis 暂不可用时反复重试启动回补，避免线程启动即退出
+        # Retry startup replay while Redis is unavailable, so the thread does not exit right after start
         while not self._stop_event.is_set():
             try:
                 self._requeue_processing()
@@ -55,10 +57,10 @@ class ArchiveWorker(threading.Thread):
                 self._stop_event.wait(2)
         logger.info("归档 Worker 退出")
 
-    # ---------- 启动回补 ----------
+    # ---------- Startup replay ----------
 
     def _requeue_processing(self):
-        """把上次未确认的消息从 processing 搬回 pending。"""
+        """Move unacknowledged messages from the previous run back from processing to pending."""
         moved = 0
         while not self._stop_event.is_set():
             raw = self.r.rpoplpush(keys.ARCHIVE_PROCESSING, keys.ARCHIVE_PENDING)
@@ -68,7 +70,7 @@ class ArchiveWorker(threading.Thread):
         if moved:
             logger.warning("启动回补 %d 条未确认消息", moved)
 
-    # ---------- 取批次 ----------
+    # ---------- Fetch batch ----------
 
     def _collect_batch(self):
         first = self.r.brpoplpush(
@@ -84,7 +86,7 @@ class ArchiveWorker(threading.Thread):
             batch.append(item)
         return batch
 
-    # ---------- 写库 ----------
+    # ---------- Write to database ----------
 
     def _write_batch(self, raw_batch):
         messages, valid_raws = [], []
@@ -120,7 +122,7 @@ class ArchiveWorker(threading.Thread):
         pipe.execute()
         logger.debug("归档 %d 条消息", len(messages))
 
-    # ---------- 降级账号补写 ----------
+    # ---------- Fill in degraded accounts ----------
 
     def _drain_account_pending(self):
         while not self._stop_event.is_set():

@@ -1,6 +1,7 @@
-"""MySQL 8.0 访问层：轻量连接池 + 常用查询封装。
+"""MySQL 8.0 access layer: lightweight connection pool plus common query wrappers.
 
-持久服务层只通过本模块访问 MySQL；视图层与实时服务层不直接使用。
+Only the persistent service layer accesses MySQL through this module; the view and
+realtime layers never use it directly.
 """
 import logging
 import queue
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class MySQLPool:
-    """基于 queue 的简易线程安全连接池，连接失效时自动重建。"""
+    """Simple thread-safe connection pool built on queue; broken connections are recreated automatically."""
 
     def __init__(self, host, port, user, password, database,
                  pool_size=5, auto_create_db=True):
@@ -40,7 +41,7 @@ class MySQLPool:
         if auto_create_db:
             self._ensure_database()
 
-    # ---------- 连接管理 ----------
+    # ---------- Connection management ----------
 
     def _ensure_database(self):
         kwargs = dict(self._conn_kwargs)
@@ -100,7 +101,7 @@ class MySQLPool:
 
     @contextmanager
     def connection(self):
-        """借出一个连接，异常时按坏连接处理，不归还池。"""
+        """Lend a connection; on exception treat it as broken and do not return it to the pool."""
         conn = self._acquire()
         broken = False
         try:
@@ -111,7 +112,7 @@ class MySQLPool:
         finally:
             self._release(conn, broken=broken)
 
-    # ---------- 查询封装 ----------
+    # ---------- Query wrappers ----------
 
     def fetchone(self, sql, params=None):
         with self.connection() as conn:

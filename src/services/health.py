@@ -1,7 +1,7 @@
-"""MySQL 健康探测与降级标记。
+"""MySQL health probing and degraded flag.
 
-降级标记放在 Redis，页面与接口读取该标记显示提示；
-健康线程每 3 秒探测一次，MySQL 恢复后自动清除标记。
+The degraded flag lives in Redis; pages and APIs read it to show a hint. The health thread
+probes every 3 seconds and clears the flag automatically once MySQL recovers.
 """
 import logging
 import threading
@@ -56,7 +56,7 @@ class HealthMonitor(threading.Thread):
 
 
 class OnlineSweeper(threading.Thread):
-    """定时清理 10 分钟无活动的在线用户。"""
+    """Periodically clean up online users with no activity for 10 minutes."""
 
     def __init__(self, realtime, interval=30):
         super().__init__(name="online-sweeper", daemon=True)
