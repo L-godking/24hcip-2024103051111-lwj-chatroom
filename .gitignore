@@ -1,0 +1,31 @@
+# 虚拟环境
+venv/
+.venv/
+env/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 环境变量与密钥
+.env
+
+# 日志与运行时产物
+*.log
+logs/
+*.rdb
+dump.rdb
+appendonly.aof
+
+# 导出的数据文件与临时文件
+*.csv
+*.xlsx
+*.json.bak
+_guide.txt
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
